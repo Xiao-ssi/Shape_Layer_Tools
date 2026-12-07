@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""主对话框：读取 Excel/CSV(快速仅标题) → 生成形状图层 → 导出 SHP/TAB/KML/KMZ。
+"""主对话框：读取 Excel/CSV(快速仅标题) → 生成形状图层 → 落盘并支持导出 GPKG/SHP/TAB/KML/KMZ。
 本模块独立，可单独修改而不影响其他功能模块的正常运行。"""
 import os
 import math
@@ -47,20 +47,85 @@ from qgis.PyQt.QtWidgets import (
 
 from . import shapes
 from .utils import (_to_float, _distinct_colors, SHAPE_LABELS, SHAPE_LIST_ORDER,
-                    WRITER_ERROR_TEXT)
+                    WRITER_ERROR_TEXT, session_get, session_set)
 from .sources import open_source
 from .ui_components import ColorButton, ClassifyConfigDialog, shape_icon
 from .search_dialog import SearchWidget
 
 EXPORT_FORMATS = [
     ('SHP（ESRI Shapefile）', 'ESRI Shapefile', '.shp'),
+    ('GPKG（GeoPackage，支持中文长字段名）', 'GPKG', '.gpkg'),
     ('TAB（MapInfo）', 'MapInfo File', '.tab'),
     ('KML（Google Earth）', 'KML', '.kml'),
     ('KMZ（Google Earth 压缩）', 'LIBKML', '.kmz'),
 ]
 
+# 「创建图层」时落盘用的格式。GPKG 是单文件容器、字段名无字节限制，可完整保留中文列名；
+# SHP 受 DBF 10 字节字段名限制（约 3 个汉字），仅供需要 SHP 的老流程使用。
+CREATE_FORMATS = [
+    ('GPKG（推荐：字段名保留完整中文）', 'GPKG', '.gpkg'),
+    ('SHP（字段名限 10 字节，中文会截短）', 'ESRI Shapefile', '.shp'),
+]
+GPKG_RESERVED_NAMES = ('fid', 'geom')
+
 SIZE_UNIT_TIP = '尺寸用于圆点/扇形时表示半径(米)，用于方形/剑形时表示边长/长度(米)。方位角、尺寸可输入数字或选择列标题。'
 FILE_FILTER = '表格文件 (*.csv *.xlsx *.xlsm *.xls *.xlsb);;所有文件 (*.*)'
+
+# Shapefile(DBF) 字段名上限 10 字节。中文一个汉字占 3 字节，驱动按字节硬截会把最后一个
+# 汉字劈成半个（"覆盖类型" → "覆盖类?"），字段名因此变成非法 UTF-8 且与渲染器对不上。
+SHP_FIELD_MAX_BYTES = 10
+SHP_SIDECARS = ('.shp', '.dbf', '.shx', '.prj', '.cpg', '.qix')
+
+
+def _truncate_utf8(text, max_bytes):
+    """按 UTF-8 字节数截断，且不切断多字节字符。"""
+    text = str(text)
+    data = text.encode('utf-8')
+    if len(data) <= max_bytes:
+        return text
+    cut = data[:max(0, max_bytes)]
+    while cut:
+        try:
+            return cut.decode('utf-8')
+        except UnicodeDecodeError:
+            cut = cut[:-1]
+    return ''
+
+
+def _field_names(names, max_bytes=None, reserved=()):
+    """按目标格式生成字段名：保证唯一、可选按字节截断、避开保留名。
+
+    - ``max_bytes=None``：不截断（GPKG / TAB 等没有 10 字节限制），完整保留中文列名；
+    - ``max_bytes=10``：Shapefile(DBF) 的硬限制，按字符边界截断，绝不产生半个汉字；
+    - ``reserved``：目标格式占用的列名（GPKG 的 fid/geom），撞上时追加 _2。
+
+    返回列表与输入顺序一一对应，调用方按同一套名字建内存图层、写文件、设渲染器。
+    """
+    out, used = [], set(r.lower() for r in reserved)
+    for raw in names:
+        text = str(raw)
+        base = (_truncate_utf8(text, max_bytes) if max_bytes else text).strip() or 'field'
+        name, i = base, 2
+        while name.lower() in used:
+            suffix = '_%d' % i
+            if max_bytes:
+                head = _truncate_utf8(base, max(1, max_bytes - len(suffix)))
+            else:
+                head = base
+            name = head + suffix
+            i += 1
+        used.add(name.lower())
+        out.append(name)
+    return out
+
+
+def _shp_field_names(names, max_bytes=SHP_FIELD_MAX_BYTES):
+    """把字段名压进 Shapefile 的 10 字节上限：按字符边界截断并保证唯一。
+
+    DBF 的字段名不区分大小写，重名会让驱动自行改名（甚至丢列），所以重名时
+    追加 _2/_3 并预留后缀字节。返回列表与输入顺序一一对应。
+    """
+    return _field_names(names, max_bytes)
 
 
 class ExcelShapeLayerDialog(QDialog):
@@ -194,6 +259,19 @@ class ExcelShapeLayerDialog(QDialog):
         self.cmb_crs.addItem('EPSG:4326 (WGS84 经纬度)', 'EPSG:4326')
         self.cmb_crs.addItem('EPSG:4490 (CGCS2000 经纬度)', 'EPSG:4490')
         form.addRow('坐标系:', self.cmb_crs)
+        self.cmb_save_format = QComboBox()
+        for label, driver, ext in CREATE_FORMATS:
+            self.cmb_save_format.addItem(label, (driver, ext))
+        self.cmb_save_format.setToolTip(
+            '生成后自动存到源文件同目录。\n'
+            'GPKG（GeoPackage）：单文件容器，字段名没有长度限制，可完整保留中文列名；\n'
+            'SHP（Shapefile）：通用性最好，但字段名上限 10 字节（约 3 个汉字），超出会被截短。')
+        saved_fmt = session_get('create', 'save_format')
+        if saved_fmt:
+            idx = self.cmb_save_format.findData(tuple(saved_fmt))
+            if idx >= 0:
+                self.cmb_save_format.setCurrentIndex(idx)
+        form.addRow('保存格式:', self.cmb_save_format)
         root.addWidget(grp)
 
         self.btn_create = QPushButton('创建图层')
@@ -528,13 +606,27 @@ class ExcelShapeLayerDialog(QDialog):
         cls_field = self.cmb_classify.currentData()
         classify_cfg = self._collect_classify_config() if cls_field else {}
 
+        # 保存格式决定字段名是否要压进 SHP 的 10 字节上限：
+        # GPKG 无此限制，直接用原始中文列名；SHP 按字符边界截短。
+        # 内存图层、磁盘文件、渲染器三处必须共用同一套名字，否则渲染器按原字段名
+        # 匹配不上，会出现"有数据但画布空白"。
+        save_fmt = self.cmb_save_format.currentData() or CREATE_FORMATS[0][1:]
+        save_driver, save_ext = save_fmt[0], save_fmt[1]
+        session_set('create', 'save_format', (save_driver, save_ext))
+        is_shp = save_driver == 'ESRI Shapefile'
+        header_fields = [h for h in self.headers if h]
+        field_names = _field_names(
+            header_fields + ['FillColor', 'LineColor'],
+            max_bytes=SHP_FIELD_MAX_BYTES if is_shp else None,
+            reserved=() if is_shp else GPKG_RESERVED_NAMES)
+        if cls_field and cls_field in header_fields:
+            render_field = field_names[header_fields.index(cls_field)]
+        else:
+            render_field = cls_field
+
         fields = QgsFields()
-        for name in self.headers:
-            if not name:
-                continue
+        for name in field_names:
             fields.append(QgsField(name, QVariant.String))
-        fields.append(QgsField('FillColor', QVariant.String))
-        fields.append(QgsField('LineColor', QVariant.String))
 
         # 参考 cyanlove：图层 URI 用字面量 "Polygon?crs=..."
         crs = self.cmb_crs.currentData() or 'EPSG:4326'
@@ -544,7 +636,7 @@ class ExcelShapeLayerDialog(QDialog):
         provider.addAttributes(fields)
         layer.updateFields()
         # 参考 cyanlove：写要素前先设置符号渲染器
-        self._apply_renderer(layer, cls_field, classify_cfg)
+        self._apply_renderer(layer, render_field, classify_cfg, values_field=cls_field)
 
         feats = []; skipped = 0
         print('EXCEL_SHAPE 读取行=%d 经度列=%s 纬度列=%s' % (len(rows), xcol, ycol))
@@ -603,7 +695,7 @@ class ExcelShapeLayerDialog(QDialog):
             feat = QgsFeature()
             feat.setFields(fields)
             feat.setGeometry(geom)
-            vals = [str(row.get(name)) if row.get(name) is not None else '' for name in self.headers if name]
+            vals = [str(row.get(name)) if row.get(name) is not None else '' for name in header_fields]
             vals.append(str(s_fill.name())); vals.append(str(s_line.name()))
             feat.setAttributes(vals)
             feats.append(feat)
@@ -624,7 +716,7 @@ class ExcelShapeLayerDialog(QDialog):
             QMessageBox.critical(self, '写入失败',
                                  '要素已生成(%d)但未能写入图层(featureCount=0)。请把 Python 控制台日志发我。' % len(feats))
             return
-        self._apply_renderer(layer, cls_field, classify_cfg)
+        self._apply_renderer(layer, render_field, classify_cfg, values_field=cls_field)
         # 需求1：将图层保存到本地文件，保存路径与用户选择的源文件路径保持一致（同一目录）
         src_file = self.edit_file.text()
         save_dir = os.path.dirname(src_file) if src_file else None
@@ -632,17 +724,20 @@ class ExcelShapeLayerDialog(QDialog):
             QMessageBox.warning(self, '保存路径错误', '未找到源文件目录，无法保存图层。')
             return
         try:
-            out_path = self._save_layer_to_file(layer)
+            out_path = self._save_layer_to_file(layer, save_driver, save_ext)
         except Exception as exc:
             QMessageBox.critical(self, '保存失败',
                                  '图层已生成，但保存到本地文件时失败:\n%s\n\n请把此窗口内容和 Python 控制台日志发我排查。' % exc)
             return
         # 需求2：自动加载已保存到指定路径的文件图层，以支持后续合并保存操作
-        file_layer = QgsVectorLayer(out_path, layer.name(), 'ogr')
+        file_stem = os.path.splitext(os.path.basename(out_path))[0]
+        file_layer = QgsVectorLayer(out_path, file_stem, 'ogr')
         if not file_layer.isValid():
             QMessageBox.critical(self, '加载失败', '无法加载已保存的图层文件:\n%s' % out_path)
             return
-        self._apply_renderer(file_layer, cls_field, classify_cfg)
+        # 文件图层是最终展示的图层，确认渲染字段在它里面真实存在（找不到就退回单一符号，避免空白）
+        render_field = self._file_field_name(file_layer, render_field, field_names)
+        self._apply_renderer(file_layer, render_field, classify_cfg, values_field=cls_field)
         # 参考 cyanlove：addMapLayer(layer, True) 并刷新画布，确保默认显示
         QgsProject.instance().addMapLayer(file_layer, True)
         self.created_layers.append((file_layer, file_layer.name()))
@@ -663,7 +758,40 @@ class ExcelShapeLayerDialog(QDialog):
             msg += ' 跳过无效记录 %d 行。' % skipped
         if self._last_swapped:
             msg += ' 已自动交换经/纬度列（原选择经度=纬度、纬度=经度被修正）。'
+        renamed = [(h, s) for h, s in zip(header_fields, field_names) if h != s]
+        if renamed:
+            if is_shp:
+                msg += ('\n\n注意：Shapefile 字段名上限 10 字节（一个汉字 3 字节），以下字段已自动缩短：\n'
+                        + '、'.join('%s → %s' % (h, s) for h, s in renamed)
+                        + '\n如需保留完整中文列名，请把「保存格式」改为 GPKG 后重新生成。')
+            else:
+                msg += ('\n\n注意：源表存在重名列，已自动加后缀以便区分：\n'
+                        + '、'.join('%s → %s' % (h, s) for h, s in renamed))
+        elif not is_shp:
+            msg += '\n\n字段名已按原始列名完整保留（GeoPackage 无 10 字节限制）。'
         QMessageBox.information(self, '完成', msg)
+
+    @staticmethod
+    def _file_field_name(layer, wanted, expected):
+        """确认渲染字段在文件图层里真实存在。
+
+        正常情况下写入前就把字段名压到了 10 字节内，这里能直接命中；极少数驱动仍会
+        再改名时按列序号回退映射；都拿不到就返回空串，让渲染器退回单一符号 ——
+        宁可颜色不分类，也不能出现"有数据但画布空白"。
+        """
+        if not wanted:
+            return ''
+        names = [f.name() for f in layer.fields()]
+        if wanted in names:
+            return wanted
+        if wanted in expected:
+            idx = expected.index(wanted)
+            if 0 <= idx < len(names):
+                print('EXCEL_SHAPE 字段名按序号回退映射: %s -> %s' % (wanted, names[idx]))
+                return names[idx]
+        QgsMessageLog.logMessage('文件图层中找不到字段 "%s"，分类渲染退回单一符号' % wanted,
+                                 'Shape_Layer_Tools', Qgis.MessageLevel.Warning)
+        return ''
 
     @staticmethod
     def _sample_value(rows, field):
@@ -684,16 +812,50 @@ class ExcelShapeLayerDialog(QDialog):
             i += 1
         return '%s-%d' % (base, i)
 
-    def _save_layer_to_file(self, layer):
-        """将图层保存为 Shapefile（路径 = 源文件目录/图层名.shp），返回写入路径。"""
+    @staticmethod
+    def _unique_path(out_path, sidecars):
+        """同名输出文件已存在时追加 -2/-3…，绝不覆盖已有数据。
+
+        sidecars 是"占位即视为已存在"的扩展名集合：Shapefile 需连 .dbf/.shx 一起判断，
+        GPKG 连 -wal/-shm 一起判断。
+        """
+        stem, ext = os.path.splitext(out_path)
+
+        def taken(base):
+            return any(os.path.exists(base + e) for e in sidecars)
+
+        if not taken(stem):
+            return out_path
+        i = 2
+        while taken('%s-%d' % (stem, i)):
+            i += 1
+        new_path = '%s-%d%s' % (stem, i, ext)
+        print('EXCEL_SHAPE 目标文件已存在，改存为: %s' % new_path)
+        return new_path
+
+    @classmethod
+    def _unique_shp_path(cls, out_path):
+        """同名 Shapefile 已存在时追加 -2/-3…；伴生文件（.dbf/.shx/.prj 等）一并检查。"""
+        return cls._unique_path(out_path, SHP_SIDECARS)
+
+    def _save_layer_to_file(self, layer, driver='ESRI Shapefile', ext='.shp'):
+        """按指定格式保存（路径 = 源文件目录/图层名 + 扩展名），返回实际写入路径。
+
+        图层重名只对工程内查重，同名文件（图层被移除/工程重开后）会被静默覆盖，
+        所以这里再按文件系统查重：已存在就追加 -2/-3，绝不覆盖已有数据。
+        """
         save_dir = os.path.dirname(self.edit_file.text())
         if not save_dir:
             raise RuntimeError('未找到源文件目录。')
         if not os.path.isdir(save_dir):
             os.makedirs(save_dir)
-        out_path = os.path.join(save_dir, layer.name()) + '.shp'
+        out_path = os.path.join(save_dir, layer.name()) + ext
+        if driver == 'ESRI Shapefile':
+            out_path = self._unique_shp_path(out_path)
+        else:
+            out_path = self._unique_path(out_path, (ext, ext + '-wal', ext + '-shm'))
         opts = QgsVectorFileWriter.SaveVectorOptions()
-        opts.driverName = 'ESRI Shapefile'
+        opts.driverName = driver
         opts.fileEncoding = 'UTF-8'
         opts.destinationCrs = layer.crs()
         res = QgsVectorFileWriter.writeAsVectorFormatV3(
@@ -736,10 +898,19 @@ class ExcelShapeLayerDialog(QDialog):
             props['outline_color_alpha'] = line.alpha()
         return props
 
-    def _apply_renderer(self, layer, cls_field, classify_cfg):
+    def _apply_renderer(self, layer, cls_field, classify_cfg, values_field=None):
+        """设置分类渲染器。
+
+        cls_field 是渲染器要匹配的字段名 —— 可能是 Shapefile 里缩短后的名字；
+        values_field 是分类取值的来源列 —— CSV 的原始列名（_distinct_values 按列名取数）。
+        两者可能不同，必须分开传，否则取值列表会查空、退化成整片同色。
+        """
         if cls_field and classify_cfg:
+            ordered = list(self._distinct_values(values_field or cls_field))
+            for v in classify_cfg:      # 表格里可能还有取值列表尚未刷新的类别
+                if v not in ordered:
+                    ordered.append(v)
             cats = []
-            ordered = self._distinct_values(cls_field)
             for v in ordered:
                 cc = classify_cfg.get(v)
                 if cc is None:
@@ -807,6 +978,16 @@ class ExcelShapeLayerDialog(QDialog):
             opts.driverName = driver
             opts.fileEncoding = 'UTF-8'
             opts.destinationCrs = layer.crs()
+            if driver == 'GPKG':
+                # GeoPackage 是"容器"：一个文件可装多个图层。显式给图层名，已存在则覆盖该图层，
+                # 这样反复导出到同一个 .gpkg 不会报错，也不会把整个文件重建。
+                opts.layerName = layer.name()
+                try:
+                    opts.actionOnExistingFile = (
+                        QgsVectorFileWriter.ActionOnExistingFile.CreateOrOverwriteLayer)
+                except Exception as e:
+                    QgsMessageLog.logMessage('当前 QGIS 不支持 CreateOrOverwriteLayer，改用默认写入: %s' % e,
+                                             'Shape_Layer_Tools', Qgis.MessageLevel.Info)
             res = QgsVectorFileWriter.writeAsVectorFormatV3(
                 layer, out_path, QgsCoordinateTransformContext(), opts)
             # 不同 QGIS 版本返回类型：元组 (err, msg, ...) 或直接错误码
@@ -820,7 +1001,16 @@ class ExcelShapeLayerDialog(QDialog):
                 QMessageBox.critical(self, '导出失败',
                                      '写入出错，错误码: %s（%s）%s' % (err, hint, detail))
             else:
-                QMessageBox.information(self, '完成', '已导出到:\n' + out_path)
+                extra = ''
+                if driver == 'GPKG':
+                    extra = '\n\nGeoPackage 内的图层名：%s（同一文件可容纳多个图层，再次导出同名图层会覆盖该图层）' % layer.name()
+                elif driver == 'ESRI Shapefile':
+                    long_names = [f.name() for f in layer.fields()
+                                  if len(str(f.name()).encode('utf-8')) > SHP_FIELD_MAX_BYTES]
+                    if long_names:
+                        extra = ('\n\n注意：SHP 字段名上限 10 字节，以下字段名会被驱动截断，'
+                                 '建议改用 TAB 格式导出：\n' + '、'.join(long_names))
+                QMessageBox.information(self, '完成', '已导出到:\n' + out_path + extra)
         except Exception as exc:
             QMessageBox.critical(self, '导出异常', str(exc))
 

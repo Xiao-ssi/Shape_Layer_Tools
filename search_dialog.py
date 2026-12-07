@@ -559,18 +559,8 @@ class SearchWidget(QWidget):
         if not kw:
             QMessageBox.warning(self, '提示', '请输入搜索内容'); return
         mode = self.cmb_s_mode.currentData()
-        if self._display_fields:
-            names = [n for n in self._display_fields if n in layer.fields().names()]
-        else:
-            # 默认仅呈现"选择字段"的内容
-            sel = self.cmb_s_field.currentText()
-            all_names = layer.fields().names()
-            if sel and sel in all_names:
-                names = [sel]
-            elif all_names:
-                names = all_names[:1]
-            else:
-                names = []
+        names, fell_back = self._result_columns(layer, field_name)
+        print('SEARCH 展示列=%s' % names)
 
         self.btn_search.setEnabled(False)
         self.lbl_search.setText('正在搜索...')
@@ -611,10 +601,34 @@ class SearchWidget(QWidget):
             self.table_search.horizontalHeader().setDefaultSectionSize(
                 110 if self.compact else 150)
         self.lbl_search.setText(
-            '共匹配到 %d 条记录%s，用时 %.2f 秒（%s）。（双击某行可在地图中定位并闪烁）' % (
+            '共匹配到 %d 条记录%s，用时 %.2f 秒（%s）。显示列：%s%s。'
+            '（双击某行可在地图中定位并闪烁）' % (
                 len(matches), '（已截断）' if len(matches) >= RESULT_CAP else '',
-                elapsed, via))
+                elapsed, via, '、'.join(names),
+                '（「设置显示字段」中的列在本图层不存在，已自动改为显示搜索列）'
+                if fell_back else ''))
         self._refresh_index_label()
+
+    def _result_columns(self, layer, field_name):
+        """决定结果表显示哪些列 —— 必须保证至少有列，否则表里有行也看不见。
+
+        「设置显示字段」是全局记住的，换图层后可能一列都对不上（比如在 A 图层选了
+        「基站名称」，搜索 B 图层时该列不存在）。原来这种情况会得到 0 列，表格有行
+        却什么都不显示，看起来像"没搜到"。返回 (列名列表, 是否发生了回退)。
+        """
+        all_names = list(layer.fields().names())
+        names = [n for n in (self._display_fields or []) if n in all_names]
+        fell_back = False
+        if not names:
+            # 没设置过，或设置的列在本图层都不存在：至少带上搜索的那一列
+            fell_back = bool(self._display_fields)
+            names = [field_name] if field_name in all_names else all_names[:4]
+        elif field_name in all_names and field_name not in names:
+            # 搜索列始终显示，方便核对命中的内容
+            names.insert(0, field_name)
+        if not names:            # 极端兜底：图层没有属性字段
+            names = all_names[:1] or ['(无字段)']
+        return names, fell_back
 
     def _run_search(self, layer, field_name, kw, mode):
         """返回 (matches, 方式说明)。matches 元素为 (fid, 属性列表)。"""
