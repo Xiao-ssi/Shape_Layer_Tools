@@ -1,18 +1,19 @@
 [general]
 name=网优图层工具 (Shape Layer Tools)
 qgisMinimumVersion=3.16
-description=Layer tools for network optimization: create sector shapes from Excel, run layer containment queries, buffer/shrink point, line and polygon layers, and export to SHP/TAB/KML/KMZ/xlsx. More features in development.网络优化常用图层工具，目前功能：无需固定模板制作图层，快速查询图层，支持导出为SHP/GPKG/TAB/KML/KMZ谷歌地球文件，支持缓冲区制作，可扩大或缩小区域图层，单边扩大线条图层，支持同站同覆盖分析，可根据图形重叠度计算同覆盖（推荐用于网络优化、同覆盖评估、多CA组合评估）。
-version=1.2.4
+description=Layer tools for network optimization: build layers from Excel, search million-row layers with a SQLite index, multi-layer containment queries, buffer/shrink, co-site co-coverage analysis, neighbor display/planning with bidirectional Excel export, click-to-plan new sites with sector preview, and jump to any longitude/latitude with a 50 m cross marker. 网络优化常用图层工具：Excel 一键制作扇形/圆形/刀形图层（默认 GPKG，中文属性名完整）、Ctrl+F 亿级行索引搜索、多图层包含查询、缓冲膨胀缩小（线图层单边）、同站同覆盖分析、邻区显示与邻区规划（点图形拉线、双向导出）、站点规划（点地图出扇区）、坐标定位（经纬度跳转，自动识别度分秒）。
+version=1.2.5
 author=肖司
 email=xiaossi@139.com
-about=Generate vector layers of various shapes (circle, sector, sword, etc.) from an Excel table containing longitude, latitude, azimuth and size fields, without any fixed template. Export layers to SHP, GPKG, TAB, KML and KMZ. Run containment queries to find which small layers are located inside a boundary layer, based on start-point coordinates or area percentage. Buffer (expand) or shrink point, line and polygon layers by a given distance, including single-sided expansion for line layers.网络优化常用图层工具，目前功能：无需固定模板制作图层，快速查询图层，支持导出为SHP/GPKG/TAB/KML/KMZ谷歌地球文件，支持缓冲区制作，可扩大或缩小区域图层，单边扩大线条图层，支持同站同覆盖分析，可根据图形重叠度计算同覆盖（推荐用于2345G网络同覆盖评估、3CC组合评估）。
+about=Build vector layers of various shapes (circle, sector, square, sword) from an Excel table containing longitude, latitude, azimuth and size fields, without any fixed template; save as GPKG by default so Chinese field names stay complete, or switch to SHP. Export layers to SHP, GPKG, TAB, KML, KMZ or xlsx. Search layers of millions of rows via Ctrl+F or the docked panel, accelerated by a local SQLite index. Run containment queries across multiple source and area layers, buffer/shrink point, line and polygon layers (including single-sided expansion for lines), and analyze co-site co-coverage by distance and overlap ratio. Show existing neighbor relations on the map and plan new ones by clicking two shapes, with green lines for existing neighbors, red lines for planned ones, red outlines on matched shapes, bidirectional Excel relation export, and a built-in usage guide tab; and plan new sites by clicking a map location, filling site name, CGI, site type, band, sector count, azimuths, beam width, coverage radius and colors, with a live sector preview; locate any "lon,lat" coordinate (decimal or DMS) with a customisable 50 m cross marker on the search panel. 网络优化常用图层工具：无需固定模板制作图层（默认 GPKG，中文属性名完整）；Ctrl+F 搜索并可建 SQLite 索引加速；图层包含查询支持多选查询与区域图层；缓冲区可扩大/缩小，线图层支持单边膨胀；同站同覆盖分析；邻区显示与邻区规划支持点图形拉线、正反向关系导出；站点规划支持点地图位置生成扇区图形，含实时预览与必填校验，同一图层连续建站；搜索面板顶部新增坐标定位，支持「经度,纬度」（自动识别度分秒/十进制度），回车或点「前往」跳到该点并留 50 米十字标记，标记可自定义颜色与样式且不被搜索清除；窗口内自带「使用说明」页签。
 tracker=https://github.com/Xiao-ssi/Shape_Layer_Tools/issues
 repository=https://github.com/Xiao-ssi/Shape_Layer_Tools
 homepage=https://github.com/Xiao-ssi/Shape_Layer_Tools
-tags=excel,shape,circle,sector,sword,shp,kml,kmz,多边形,图形,缓冲,膨胀
+tags=excel,shape,circle,sector,sword,shp,gpkg,kml,kmz,buffer,containment,search,sqlite,neighbor,site,siting,coordinate,locate,坐标定位,邻区,站点规划,图层,缓冲,多边形,图形
 category=Vector
 icon=icons/icon.svg
 experimental=False
 deprecated=False
-changelog=1.2.4 ：感谢网友提供问题和修改建议！！！   以下是此版本更新内容 1、修复创建图层时属性名中的中文被截成 3 个字（Shapefile 字段名上限 10 字节）。2、同名输出文件自动改存 -2/-3，不覆盖已有数据。3、「导出图层」新增 GPKG（GeoPackage）格式，单文件容器、字段名无 10 字节限制，可保留完整中文列名；同一 .gpkg 可容纳多个图层，重复导出同名图层覆盖该图层而不重建文件；2、搜索数据的结果表不再因「设置显示字段」与当前图层不匹配而显示 0 列，现在至少显示搜索列，并在状态栏说明实际显示的列。
+changelog=1.2.5 1、搜索数据新增「坐标定位」自动识别十进制度 / 度分 / 度分秒，中英文逗号均可，支持连续输入多个坐标，每个坐标各留一个标记，不互相清除（最多同时保留 50 个，超出丢弃最早的）,自动纠正经纬度写反时直接提示正确顺序；         2、 新增「站点规划」：点地图位置即弹窗填站点名称、CGI、站线类型（宏站/微站/室分）、频段；逐扇区可改小区名称、方向角、填充色，并可设张角、覆盖半径、描边色与填充不透明度；         3、新增「邻区显示」与「邻区规划」功能：不限定模板，规划邻区导出默认含正向+反向两行，详细使用办法请查阅功能中的使用说明；         4、点图形即拉出与邻区的连线（出邻区实线、入邻区细线，并标双向/单向）；         5、邻区规划先点主小区再点邻区即可成对，支持连续规划、重叠要素弹窗选择、导出 Excel/CSV。库文件与数据同目录（同步盘自动放 QGIS 缓存），可一键删除。
+    1.2.4 ：感谢网友提供问题和修改建议！！！   以下是此版本更新内容 1、修复创建图层时属性名中的中文被截成 3 个字（Shapefile 字段名上限 10 字节）。2、同名输出文件自动改存 -2/-3，不覆盖已有数据。3、「导出图层」新增 GPKG（GeoPackage）格式，单文件容器、字段名无 10 字节限制，可保留完整中文列名；同一 .gpkg 可容纳多个图层，重复导出同名图层覆盖该图层而不重建文件；2、搜索数据的结果表不再因「设置显示字段」与当前图层不匹配而显示 0 列，现在至少显示搜索列，并在状态栏说明实际显示的列。
     1.2.3 版本更新：1、「搜索数据」功能停靠在QGIS主窗口左侧的面板，可用 Ctrl+F 随时唤起。  2、修复单边膨胀转角处宽度不足的问题、折返/重叠处出现空白的问题。 3、图层包含查询支持多选需查询图层与多选区域图层；4、加快搜索数据响应速度，新增本地 SQLite 索引加速，百万行数据查询由十几秒降至毫秒级；索引可建立/删除/自动判定过期。5、新增创建图层时可选择的图形类型。

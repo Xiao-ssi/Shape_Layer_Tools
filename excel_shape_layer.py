@@ -13,6 +13,8 @@ from .search_dialog import SearchDialog, SearchDock, SearchShortcut
 from .contain_query_dialog import ContainQueryDialog
 from .buffer_dialog import BufferDialog
 from .overlap_dialog import OverlapDialog
+from .neighbor_dialog import NeighborDialog
+from .site_plan_tool import SitePlanRunner
 
 
 class ExcelShapeLayer(object):
@@ -28,6 +30,8 @@ class ExcelShapeLayer(object):
         self.contain_dlg = None
         self.buffer_dlg = None
         self.overlap_dlg = None
+        self.neighbor_dlg = None
+        self.site_runner = None
 
     @staticmethod
     def _icon_path(name='icon.svg'):
@@ -59,8 +63,18 @@ class ExcelShapeLayer(object):
         action_contain = self._new_action('icon_contain.svg', '图层包含查询', self.run_contain_query)
         action_buffer = self._new_action('icon_buffer.svg', '缓冲膨胀缩小', self.run_buffer_query)
         action_overlap = self._new_action('icon_overlap.svg', '同站同覆盖分析', self.run_overlap_query)
-        for a in (action_make, action_export, action_search, action_contain, action_buffer, action_overlap):
+        action_nbr_show = self._new_action('icon_neighbor_show.svg', '邻区显示', lambda: self.run_neighbor(1))
+        action_nbr_plan = self._new_action('icon_neighbor_plan.svg', '邻区规划', lambda: self.run_neighbor(2))
+        action_site = self._new_action('icon_site.svg', '站点规划', self.run_site_plan)
+        action_site.setCheckable(True)
+        action_site.setToolTip('点击地图位置，填写站点与扇区参数，自动生成规划图形')
+        for a in (action_make, action_export, action_search, action_contain, action_buffer,
+                  action_overlap, action_nbr_show, action_nbr_plan, action_site):
             self.toolbar.addAction(a)
+
+        if self.site_runner is None:
+            self.site_runner = SitePlanRunner(self.iface)
+        self.site_runner.attach_action(action_site)
 
         # 同时保留顶层菜单"网优图层工具"
         self.menu = QMenu('网优图层工具', self.iface.mainWindow())
@@ -71,6 +85,10 @@ class ExcelShapeLayer(object):
         self.menu.addAction(action_contain)
         self.menu.addAction(action_buffer)
         self.menu.addAction(action_overlap)
+        self.menu.addSeparator()
+        self.menu.addAction(action_nbr_show)
+        self.menu.addAction(action_nbr_plan)
+        self.menu.addAction(action_site)
         self.iface.mainWindow().menuBar().addMenu(self.menu)
 
         # 搜索面板：左侧常驻的窄版面板；Ctrl+F / 工具栏 / 菜单打开的是功能完整的搜索窗口
@@ -97,6 +115,9 @@ class ExcelShapeLayer(object):
         return self.search_dock
 
     def unload(self):
+        if self.site_runner is not None:
+            self.site_runner.stop()
+            self.site_runner = None
         if self.search_shortcut is not None:
             self.search_shortcut.release()
             self.search_shortcut = None
@@ -119,6 +140,14 @@ class ExcelShapeLayer(object):
                 QgsMessageLog.logMessage('卸载搜索面板失败: %s' % e,
                                          'Shape_Layer_Tools', Qgis.MessageLevel.Warning)
             self.search_dock = None
+        if self.neighbor_dlg is not None:
+            try:
+                self.neighbor_dlg.close()
+                self.neighbor_dlg.deleteLater()
+            except Exception as e:
+                QgsMessageLog.logMessage('关闭邻区窗口失败: %s' % e,
+                                         'Shape_Layer_Tools', Qgis.MessageLevel.Warning)
+            self.neighbor_dlg = None
         if self.toolbar is not None:
             self.iface.mainWindow().removeToolBar(self.toolbar)
             self.toolbar.deleteLater()
@@ -142,6 +171,28 @@ class ExcelShapeLayer(object):
             dlg.show()              # 首次显示：showEvent 里刷新并聚焦
         dlg.raise_()
         dlg.activateWindow()
+
+    def run_neighbor(self, tab_index):
+        """打开「邻区显示与规划」窗口，并切到指定页（1=显示，2=规划）。"""
+        # 邻区规划会接管地图工具；若站点规划还在点选模式，先退出，
+        # 否则两个工具在 QgsMapCanvas::setMapTool 里互相触发，QGIS 会直接崩。
+        if self.site_runner is not None and self.site_runner.is_active():
+            self.site_runner.stop()
+        if self.neighbor_dlg is None:
+            self.neighbor_dlg = NeighborDialog(self.iface, self.iface.mainWindow())
+        self.neighbor_dlg.tabs.setCurrentIndex(tab_index)
+        self.neighbor_dlg.show()
+        self.neighbor_dlg.raise_()
+        self.neighbor_dlg.activateWindow()
+
+    def run_site_plan(self, checked=True):
+        """站点规划：勾选进入点选模式（点地图弹表单），取消勾选退出。"""
+        if self.site_runner is None:
+            self.site_runner = SitePlanRunner(self.iface)
+        if checked:
+            self.site_runner.start()
+        else:
+            self.site_runner.stop()
 
     def run_contain_query(self):
         if self.contain_dlg is None:

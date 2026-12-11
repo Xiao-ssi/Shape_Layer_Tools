@@ -31,6 +31,16 @@ except ImportError:
     from qgis.PyQt.QtWidgets import QShortcut
 from .utils import session_get, session_set
 from .search_index import LayerIndex, IndexCancelled
+from .coord_locator import (
+    CoordError,
+    KIND_TEXT,
+    describe_input,
+    marker_for,
+    open_style_dialog,
+    parse_lonlat,
+    read_style,
+    wrench_icon,
+)
 from qgis.PyQt.QtWidgets import (
     QWidget,
     QDialog,
@@ -162,6 +172,7 @@ class SearchWidget(QWidget):
         self._indexes = {}          # layer.id() -> LayerIndex
         self._no_index = set()      # 本次运行中用户已拒绝建索引的图层
         self._layer_ids = None      # 上次刷新时的图层列表，用于按需刷新
+        self.coord_marker = marker_for(self.canvas)   # 画布上共享的坐标标记
         self._build_ui()
         # 恢复本次运行期间上次的搜索设置
         txt = session_get('search', 'text')
@@ -197,6 +208,9 @@ class SearchWidget(QWidget):
         if self.compact:
             root.setContentsMargins(6, 6, 6, 6)
             root.setSpacing(5)
+
+        # 坐标定位放在最顶部：先定位，再按条件搜索
+        root.addWidget(self._build_coord_box())
 
         grp = QGroupBox('搜索条件')
         if self.compact:
@@ -313,6 +327,135 @@ class SearchWidget(QWidget):
         self.lbl_search.setStyleSheet('color:#666;')
         self.lbl_search.setWordWrap(True)
         root.addWidget(self.lbl_search)
+
+    def _build_coord_box(self):
+        """坐标定位区：输入「经度,纬度」，回车或点「前往」即定位。
+
+        放在面板最顶部：先定位再看数据，下面是按条件搜索。
+        """
+        box = QGroupBox('坐标定位')
+        if self.compact:
+            box.setStyleSheet(COMPACT_QSS)
+        lay = QVBoxLayout(box)
+        if self.compact:
+            lay.setContentsMargins(8, 6, 8, 6)
+            lay.setSpacing(4)
+        else:
+            lay.setSpacing(6)
+
+        self.edit_coord = QLineEdit()
+        self.edit_coord.setPlaceholderText(
+            '经度,纬度' if self.compact else '经度,纬度  例：103.123456,24.56789')
+        self.edit_coord.setMinimumWidth(0)
+        self.edit_coord.setToolTip(
+            '支持十进制度：103.123456,24.56789\n'
+            '支持度分秒：103°07\'24.4"E,24°34\'4.3"N\n'
+            '支持度分：103°07.4\',24°34.1\'；逗号中英文均可')
+        self.edit_coord.returnPressed.connect(self.on_coord_go)
+
+        self.btn_coord_go = QPushButton('前往')
+        self.btn_coord_go.setToolTip('定位到该坐标（也可直接回车）')
+        self.btn_coord_go.clicked.connect(self.on_coord_go)
+        self.btn_coord_clear = QPushButton('清除')
+        self.btn_coord_clear.setToolTip('移除地图上的坐标标记（不影响搜索结果）')
+        self.btn_coord_clear.clicked.connect(self.on_coord_clear)
+        self.btn_coord_style = QPushButton()
+        self.btn_coord_style.setToolTip('设置坐标标记的颜色与样式')
+        self.btn_coord_style.clicked.connect(self.on_coord_style)
+        icon = wrench_icon()
+        if not icon.isNull():
+            self.btn_coord_style.setIcon(icon)
+            self.btn_coord_style.setFixedSize(24, 24)
+        else:
+            self.btn_coord_style.setText('⚙')
+            self.btn_coord_style.setFixedWidth(30)
+
+        if self.compact:
+            row_in = QHBoxLayout()
+            row_in.setSpacing(4)
+            row_in.addWidget(self.edit_coord, 1)
+            row_in.addWidget(self.btn_coord_style)
+            lay.addLayout(row_in)
+            row_btn = QHBoxLayout()
+            row_btn.setSpacing(4)
+            for btn in (self.btn_coord_go, self.btn_coord_clear):
+                btn.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                  QSizePolicy.Policy.Fixed)
+                row_btn.addWidget(btn, 1)
+            lay.addLayout(row_btn)
+        else:
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            row.addWidget(self.edit_coord, 1)
+            row.addWidget(self.btn_coord_go)
+            row.addWidget(self.btn_coord_clear)
+            row.addWidget(self.btn_coord_style)
+            lay.addLayout(row)
+
+        self.lbl_coord = QLabel('支持度分秒，回车定位。' if self.compact
+                                else '支持十进制度与度分秒，回车即定位。')
+        self.lbl_coord.setStyleSheet('color:#888; font-size:11px;')
+        self.lbl_coord.setWordWrap(True)
+        lay.addWidget(self.lbl_coord)
+        return box
+
+    def _say_coord(self, text, error=False):
+        self.lbl_coord.setText(text)
+        self.lbl_coord.setStyleSheet(
+            'color:%s; font-size:11px;' % ('#d32f2f' if error else '#607d8b'))
+
+    def on_coord_go(self):
+        """解析输入并定位；格式不对时给出可操作的中文提示。"""
+        text = self.edit_coord.text().strip()
+        if not text:
+            self._say_coord('请输入「经度,纬度」，例如 103.123456,24.56789', True)
+            return
+        try:
+            lon, lat, _kind = parse_lonlat(text)
+        except CoordError as err:
+            self._say_coord(str(err), True)
+            return
+        marker = self.coord_marker
+        style = read_style()
+        try:
+            ok = marker.show(lon, lat, style)
+        except (AttributeError, RuntimeError, TypeError, ValueError) as exc:
+            QgsMessageLog.logMessage('坐标定位失败: %s' % exc, 'Shape_Layer_Tools',
+                                     Qgis.MessageLevel.Warning)
+            ok = False
+        if not ok:
+            self._say_coord('定位失败：当前画布坐标系不可用。', True)
+            return
+        total = self.coord_marker.count()
+        if self.compact:
+            # 窄面板放不下长句：只报坐标、格式与当前标记数
+            self._say_coord('已定位 %.6f,%.6f（%s），共 %d 个标记'
+                            % (lon, lat, KIND_TEXT.get(_kind, _kind), total))
+        else:
+            self._say_coord('%s；已居中显示（比例尺不变），当前 %d 个标记，'
+                            '点「清除」可全部移除。'
+                            % (describe_input(text), total))
+
+    def on_coord_clear(self):
+        total = self.coord_marker.count()
+        if total <= 0:
+            self._say_coord('当前没有坐标标记。')
+            return
+        self.coord_marker.clear()
+        self._say_coord('已清除 %d 个坐标标记。' % total)
+
+    def on_coord_style(self):
+        style = open_style_dialog(self)
+        if style is None:
+            return
+        total = self.coord_marker.count()
+        if total > 0:
+            self.coord_marker.redraw(style)     # 原地换样式，不挪动视野
+            self._say_coord('已更新 %d 个标记样式：%g 米十字，颜色 %s。'
+                            % (total, style['arm'], style['color']))
+        else:
+            self._say_coord('已保存标记样式，下次定位即生效（%g 米十字，颜色 %s）。'
+                            % (style['arm'], style['color']))
 
     def _current_layer(self):
         lid = self.cmb_s_layer.currentData()
@@ -921,6 +1064,10 @@ class SearchDock(QDockWidget):
     def dispose(self):
         """插件卸载时清理信号。"""
         self.release_project_signals()
+        try:
+            self.widget.coord_marker.clear()
+        except (AttributeError, RuntimeError):
+            pass
         try:
             project = QgsProject.instance()
             project.layersAdded.disconnect(self._on_layers_changed)
