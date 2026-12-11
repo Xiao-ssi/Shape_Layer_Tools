@@ -28,6 +28,33 @@ def _to_float(value, default=None):
         return default
 
 
+def exec_dialog(dialog):
+    """以模态方式运行对话框。
+
+    Qt6/PyQt6 只保留 exec()，PyQt5 里 exec_() 才是原名（5.15 起也提供 exec），
+    这里用动态取属性的方式兼容两代，避免写死某一代的成员名。
+    """
+    runner = getattr(dialog, 'exec', None)
+    if runner is None:
+        runner = getattr(dialog, 'exec_', None)
+    if runner is None:
+        raise AttributeError('对话框缺少 exec()/exec_() 方法')
+    return runner()
+
+
+def enum_member(owner, enum_name, member_name):
+    """读取枚举成员，兼容"扁平枚举"（旧版 Qt5）与"作用域枚举"（Qt6）。
+
+    例：enum_member(QgsWkbTypes, 'GeometryType', 'PointGeometry')
+    """
+    holder = getattr(owner, enum_name, None)
+    if holder is not None:
+        value = getattr(holder, member_name, None)
+        if value is not None:
+            return value
+    return getattr(owner, member_name, None)
+
+
 # 直观易辨认的基础色板（红/黄/绿/蓝/橙/紫/青/品红等）
 _BASE_COLORS = [
     '#e6194b', '#ffe119', '#3cb44b', '#4363d8',   # 红  黄  绿  蓝

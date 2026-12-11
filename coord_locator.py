@@ -40,6 +40,8 @@ from qgis.PyQt.QtWidgets import (
     QColorDialog,
 )
 
+from .utils import enum_member, exec_dialog
+
 SETTING_PREFIX = 'excel_shape/coord/'
 
 STYLE_ITEMS = (
@@ -249,13 +251,18 @@ def _icon_type(name):
 
 
 def new_band(canvas, is_point):
+    """创建橡皮带：Qt5 与 Qt6 的几何类型枚举写法不同，逐级兼容。"""
     try:
         from qgis.core import Qgis
-        return QgsRubberBand(canvas, Qgis.GeometryType.Point if is_point
-                             else Qgis.GeometryType.Line)
-    except (AttributeError, TypeError):
-        return QgsRubberBand(canvas, QgsWkbTypes.PointGeometry if is_point
-                             else QgsWkbTypes.LineGeometry)
+        kind = Qgis.GeometryType.Point if is_point else Qgis.GeometryType.Line
+        return QgsRubberBand(canvas, kind)
+    except (AttributeError, TypeError, ImportError):
+        pass
+    name = 'PointGeometry' if is_point else 'LineGeometry'
+    value = enum_member(QgsWkbTypes, 'GeometryType', name)
+    if value is None:
+        return QgsRubberBand(canvas)
+    return QgsRubberBand(canvas, value)
 
 
 # ------------------------------------------------------------------ 画布标记
@@ -605,7 +612,7 @@ class CoordStyleDialog(QDialog):
 def open_style_dialog(parent):
     """弹出设置界面并保存；返回新的样式（取消时返回 None）。"""
     dialog = CoordStyleDialog(read_style(), parent)
-    accepted = dialog.exec_() if hasattr(dialog, 'exec_') else dialog.exec()
+    accepted = exec_dialog(dialog)
     if accepted != QDialog.DialogCode.Accepted:
         return None
     style = dialog.style()

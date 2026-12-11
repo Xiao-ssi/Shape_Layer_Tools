@@ -53,6 +53,8 @@ from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
 )
 
+from .utils import enum_member, exec_dialog
+
 LOG_TAG = 'Shape_Layer_Tools'
 LAYER_KEY = 'shape_layer_tools/site_plan'
 LAYER_NAME = '站点规划'
@@ -401,10 +403,10 @@ def apply_labels(layer):
         except (AttributeError, RuntimeError):
             pass
         settings.setFormat(fmt)
-        try:
-            settings.placement = QgsPalLayerSettings.Placement.Horizontal
-        except (AttributeError, TypeError):
-            settings.placement = QgsPalLayerSettings.Horizontal
+        # Qt6 只保留作用域枚举，用动态取成员兼容两代写法
+        placement = enum_member(QgsPalLayerSettings, 'Placement', 'Horizontal')
+        if placement is not None:
+            settings.placement = placement
         layer.setLabeling(QgsVectorLayerSimpleLabeling(settings))
         layer.setLabelsEnabled(True)
     except (AttributeError, RuntimeError, TypeError):
@@ -702,7 +704,11 @@ class SitePlanDialog(QDialog):
     # ---------------- 默认值 / 联动
 
     def _restore_defaults(self):
-        get = lambda key, default: self._settings.value(SETTING_PREFIX + key, default)
+        settings = self._settings
+
+        def get(key, default):
+            return settings.value(SETTING_PREFIX + key, default)
+
         site_type = str(get('type', SITE_TYPES[0]) or SITE_TYPES[0])
         idx = self.cmb_type.findText(site_type)
         self.cmb_type.setCurrentIndex(idx if idx >= 0 else 0)
@@ -1057,7 +1063,7 @@ class SitePlanRunner(object):
         layer, target, work_crs = self._ensure_layer(canvas_crs, point)
 
         dialog = SitePlanDialog(target, work_crs, layer, self._parent())
-        accepted = dialog.exec_() if hasattr(dialog, 'exec_') else dialog.exec()
+        accepted = exec_dialog(dialog)
         if accepted != QDialog.DialogCode.Accepted:
             return
         spec = dialog.created_spec()

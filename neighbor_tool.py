@@ -34,6 +34,8 @@ from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
 )
 
+from .utils import enum_member
+
 PICK_TOLERANCE_PX = 8
 COLOR_OUT = '#1f8fa6'
 COLOR_IN = '#c46a1b'
@@ -284,14 +286,18 @@ class FeaturePickerDialog(QDialog):
 
 
 def _new_band(canvas, is_point):
-    """QgsRubberBand 的几何类型参数在 3.16 与 3.34+ 里写法不同，逐级兼容。"""
+    """QgsRubberBand 的几何类型参数在 Qt5 / Qt6 里写法不同，逐级兼容。"""
     try:
         from qgis.core import Qgis
         return QgsRubberBand(canvas, Qgis.GeometryType.Point if is_point
                              else Qgis.GeometryType.Line)
-    except (AttributeError, TypeError):
-        return QgsRubberBand(canvas, QgsWkbTypes.PointGeometry if is_point
-                             else QgsWkbTypes.LineGeometry)
+    except (AttributeError, TypeError, ImportError):
+        pass
+    name = 'PointGeometry' if is_point else 'LineGeometry'
+    value = enum_member(QgsWkbTypes, 'GeometryType', name)
+    if value is None:
+        return QgsRubberBand(canvas)
+    return QgsRubberBand(canvas, value)
 
 
 class _Bands(object):
