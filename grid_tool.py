@@ -33,7 +33,7 @@ from qgis.core import (
     QgsVectorLayer,
     QgsWkbTypes,
 )
-from qgis.PyQt.QtCore import QVariant
+from qgis.PyQt.QtCore import Qt, QVariant
 
 from .cell_data import guess_field, text, to_int, write_table
 from .utils import enum_member, meta_type
@@ -605,14 +605,47 @@ def _as_multi(geom):
     return geom
 
 
-def apply_grid_style(layer, stroke='#2f6fb3', fill_alpha=0, stroke_alpha=150):
-    """无填充（填充透明）+ 细描边，只显示格子边线，不遮挡底图。"""
+def _rgba(color, alpha):
+    """'#rrggbb' + 0~255 alpha → QGIS 的 'r,g,b,a' 颜色串；解析失败返回 None。"""
+    hex_part = (color or '').lstrip('#')
+    if len(hex_part) != 6:
+        return None
     try:
+        r = int(hex_part[0:2], 16)
+        g = int(hex_part[2:4], 16)
+        b = int(hex_part[4:6], 16)
+    except ValueError:
+        return None
+    return '%d,%d,%d,%d' % (r, g, b, max(0, min(255, int(alpha))))
+
+
+def apply_grid_style(layer, stroke='#2f6fb3', fill_alpha=0, stroke_alpha=150):
+    """透明无填充 + 细描边，只显示格子边线，不遮挡底图。
+
+    透明填充用 style='no' + RGBA 颜色双重保证：部分 QGIS 版本会忽略 color_alpha，
+    填充层仍按实体蓝色绘制，这里直接把填充层设为无笔刷。
+    """
+    try:
+        fill_alpha = max(0, min(255, int(fill_alpha)))
+        stroke_alpha = max(0, min(255, int(stroke_alpha)))
+        transparent = fill_alpha <= 0
+        fill_color = '0,0,0,0' if transparent else (_rgba(stroke, fill_alpha) or stroke)
+        outline_color = _rgba(stroke, stroke_alpha) or stroke
         sym = QgsFillSymbol.createSimple({
-            'color': stroke, 'color_alpha': int(fill_alpha),
-            'outline_color': stroke, 'outline_color_alpha': int(stroke_alpha),
+            'color': fill_color,
+            'style': 'no' if transparent else 'solid',
+            'outline_color': outline_color,
             'outline_width': '0.3', 'outline_style': 'solid',
         })
+        if transparent:
+            try:
+                no_brush = enum_member(Qt, 'BrushStyle', 'NoBrush')
+                for i in range(sym.symbolLayerCount()):
+                    sym_layer = sym.symbolLayer(i)
+                    if sym_layer is not None and hasattr(sym_layer, 'setBrushStyle'):
+                        sym_layer.setBrushStyle(no_brush)
+            except (AttributeError, RuntimeError, TypeError):
+                pass
         layer.setRenderer(QgsSingleSymbolRenderer(sym))
         layer.triggerRepaint()
     except (AttributeError, RuntimeError, TypeError) as exc:

@@ -173,6 +173,7 @@ class GridDialog(QDialog):
         self.setWindowTitle('制作栅格图层')
         self.resize(800, 760)
         self._extent_rect = None
+        self._extent_band = None
         self._grid_layer = None
         self._query = None
         self._tool = None
@@ -493,6 +494,7 @@ class GridDialog(QDialog):
         self.btn_pick.setEnabled(not layer_mode)
         if layer_mode and self._tool is not None:
             self._restore_prev_tool()
+        self._sync_extent_band()
         self._update_estimate()
 
     def _canvas_crs(self):
@@ -518,7 +520,54 @@ class GridDialog(QDialog):
         else:
             text += '（X %.1f~%.1f，Y %.1f~%.1f）' % (
                 rect.xMinimum(), rect.xMaximum(), rect.yMinimum(), rect.yMaximum())
+        text += '，地图上橙色虚线框为框选范围'
         self.lbl_extent.setText(text)
+
+    def _clear_extent_band(self):
+        band = self._extent_band
+        self._extent_band = None
+        if band is None:
+            return
+        try:
+            canvas = self.iface.mapCanvas()
+            if canvas is not None:
+                scene = canvas.scene()
+                if scene is not None:
+                    scene.removeItem(band)
+        except (AttributeError, RuntimeError):
+            pass
+        try:
+            band.reset()
+        except (AttributeError, RuntimeError):
+            pass
+
+    def _sync_extent_band(self):
+        """在画布上常驻标出已框选范围（橙色虚线框），方便确认选得是否合理。"""
+        self._clear_extent_band()
+        if self._extent_rect is None or not self.rb_box.isChecked():
+            return
+        try:
+            canvas = self.iface.mapCanvas()
+            if canvas is None:
+                return
+            geom = QgsGeometry.fromRect(QgsRectangle(self._extent_rect))
+            if geom is None or geom.isEmpty():
+                return
+            band = _new_polygon_band(canvas)
+            if band is None:
+                return
+            band.setColor(QColor('#d84315'))
+            band.setFillColor(QColor(216, 67, 21, 36))
+            band.setWidth(2)
+            try:
+                band.setLineStyle(enum_member(Qt, 'PenStyle', 'DashLine'))
+            except (AttributeError, RuntimeError, TypeError):
+                pass
+            band.addGeometry(geom, None)
+            band.show()
+            self._extent_band = band
+        except (AttributeError, RuntimeError, TypeError):
+            self._extent_band = None
 
     def _set_est(self, text, color='#666'):
         self.lbl_est.setText(text)
@@ -594,6 +643,7 @@ class GridDialog(QDialog):
         except (AttributeError, RuntimeError):
             return
         self._tool = tool
+        self._clear_extent_band()        # 重新框选时先收起旧范围框，拖动中只显示新矩形
         self.btn_pick.setText('请在地图上按住左键拖出矩形（右键取消）')
         self.lbl_extent.setText('框选中…')
         self.lbl_status.setText('在地图上按住左键拖出矩形范围：松开左键生效，右键取消。')
@@ -602,11 +652,14 @@ class GridDialog(QDialog):
         self._extent_rect = QgsRectangle(rect)
         QTimer.singleShot(0, self._restore_prev_tool)       # 不在工具信号栈里直接 setMapTool
         self._refresh_extent_label()
+        self._sync_extent_band()
         self._update_estimate()
-        self.lbl_status.setText('已框选地图范围，可点「生成栅格图层」。')
+        self.lbl_status.setText('已框选地图范围（地图上橙色虚线框标出），确认无误后点「生成栅格图层」；'
+                                '不满意可再次框选调整。')
 
     def _on_pick_cancelled(self):
         QTimer.singleShot(0, self._restore_prev_tool)
+        self._sync_extent_band()         # 取消框选后恢复显示上一次已选范围
         self._refresh_extent_label()
         self.lbl_status.setText('已取消框选。')
 
@@ -953,6 +1006,7 @@ class GridDialog(QDialog):
 
     def _cleanup_tool(self):
         self._restore_prev_tool()
+        self._clear_extent_band()
         try:
             self._save_session()
         except (AttributeError, RuntimeError):
