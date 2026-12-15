@@ -15,7 +15,6 @@ from qgis.core import (
     Qgis,
     QgsProject,
     QgsVectorLayer,
-    QgsField,
     QgsFeature,
     QgsGeometry,
     QgsWkbTypes,
@@ -23,6 +22,7 @@ from qgis.core import (
     QgsDistanceArea,
     QgsRectangle,
     QgsPointXY,
+    QgsField,
     QgsFields,
     QgsSpatialIndex,
     QgsMessageLog,
@@ -48,7 +48,7 @@ from qgis.PyQt.QtWidgets import (
     QListWidgetItem,
     QApplication,
 )
-from .utils import session_get, session_set
+from .utils import meta_type, session_get, session_set
 
 
 def _first_point(qg):
@@ -587,13 +587,13 @@ class ContainQueryDialog(QDialog):
         src_fields = list(src_layer.fields())
         fields = QgsFields()
         for f in src_fields:
-            fields.append(QgsField(f.name(), QVariant.String))
-        fields.append(QgsField('是否在图形内', QVariant.String))
-        fields.append(QgsField('面图层面积(平方米)', QVariant.String))
+            fields.append(QgsField(f.name(), meta_type(QVariant.String)))
+        fields.append(QgsField('是否在图形内', meta_type(QVariant.String)))
+        fields.append(QgsField('面图层面积(平方米)', meta_type(QVariant.String)))
         if add_area_col:
-            fields.append(QgsField('匹配区域图层', QVariant.String))
+            fields.append(QgsField('匹配区域图层', meta_type(QVariant.String)))
         for out_name, _a, _i in extra_cols:
-            fields.append(QgsField(out_name, QVariant.String))
+            fields.append(QgsField(out_name, meta_type(QVariant.String)))
 
         crs_authid = src_layer.crs().authid() or 'EPSG:4326'
         src_has_geom = src_layer.wkbType() != QgsWkbTypes.Type.NoGeometry

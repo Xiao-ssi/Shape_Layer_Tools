@@ -7,12 +7,12 @@ from qgis.core import (
     Qgis,
     QgsProject,
     QgsVectorLayer,
-    QgsField,
     QgsFeature,
     QgsGeometry,
     QgsWkbTypes,
     QgsCoordinateReferenceSystem,
     QgsCoordinateTransform,
+    QgsField,
     QgsFields,
     QgsPointXY,
     QgsMessageLog,
@@ -33,7 +33,7 @@ from qgis.PyQt.QtWidgets import (
     QMessageBox,
     QApplication,
 )
-from .utils import session_get, session_set
+from .utils import meta_type, session_get, session_set
 
 
 class BufferDialog(QDialog):
@@ -465,7 +465,7 @@ class BufferDialog(QDialog):
         # 用 MultiPolygon：单边膨胀遇到线条折返/重叠时结果是多块，Polygon 类型会被截断
         fields = QgsFields()
         for f in src.fields():
-            fields.append(QgsField(f.name(), QVariant.String))
+            fields.append(QgsField(f.name(), meta_type(QVariant.String)))
         out_layer = QgsVectorLayer(
             'MultiPolygon?crs=%s' % (crs.authid() or 'EPSG:4326'),
             self._unique_name(src.name() + '-膨胀'), 'memory')

@@ -8,10 +8,10 @@ from qgis.core import (
     Qgis,
     QgsProject,
     QgsVectorLayer,
-    QgsField,
     QgsFeature,
     QgsGeometry,
     QgsPointXY,
+    QgsField,
     QgsFields,
     QgsVectorFileWriter,
     QgsWkbTypes,
@@ -47,7 +47,7 @@ from qgis.PyQt.QtWidgets import (
 
 from . import shapes
 from .utils import (_to_float, _distinct_colors, SHAPE_LABELS, SHAPE_LIST_ORDER,
-                    WRITER_ERROR_TEXT, session_get, session_set)
+                    WRITER_ERROR_TEXT, meta_type, session_get, session_set)
 from .sources import open_source
 from .ui_components import ColorButton, ClassifyConfigDialog, shape_icon
 from .search_dialog import SearchWidget
@@ -626,7 +626,7 @@ class ExcelShapeLayerDialog(QDialog):
 
         fields = QgsFields()
         for name in field_names:
-            fields.append(QgsField(name, QVariant.String))
+            fields.append(QgsField(name, meta_type(QVariant.String)))
 
         # 参考 cyanlove：图层 URI 用字面量 "Polygon?crs=..."
         crs = self.cmb_crs.currentData() or 'EPSG:4326'

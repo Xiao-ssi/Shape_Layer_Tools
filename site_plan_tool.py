@@ -53,7 +53,7 @@ from qgis.PyQt.QtWidgets import (
     QAbstractItemView,
 )
 
-from .utils import enum_member, exec_dialog
+from .utils import enum_member, exec_dialog, meta_type
 
 LOG_TAG = 'Shape_Layer_Tools'
 LAYER_KEY = 'shape_layer_tools/site_plan'
@@ -228,7 +228,7 @@ class SiteSpec(object):
 def _fields():
     fields = QgsFields()
     for name, vtype in FIELD_DEFS:
-        fields.append(QgsField(name, vtype))
+        fields.append(QgsField(name, meta_type(vtype)))
     return fields
 
 

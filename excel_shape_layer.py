@@ -5,8 +5,12 @@ import os
 
 from qgis.core import Qgis, QgsMessageLog
 from qgis.PyQt.QtCore import Qt
+try:                                    # Qt6（PyQt6）把 QAction 移到了 QtGui
+    from qgis.PyQt.QtGui import QAction
+except ImportError:                     # PyQt5 仍在 QtWidgets
+    from qgis.PyQt.QtWidgets import QAction
 from qgis.PyQt.QtGui import QIcon
-from qgis.PyQt.QtWidgets import QAction, QMenu
+from qgis.PyQt.QtWidgets import QMenu
 
 from .excel_shape_layer_dialog import ExcelShapeLayerDialog
 from .search_dialog import SearchDialog, SearchDock, SearchShortcut
@@ -15,6 +19,8 @@ from .buffer_dialog import BufferDialog
 from .overlap_dialog import OverlapDialog
 from .neighbor_dialog import NeighborDialog
 from .site_plan_tool import SitePlanRunner
+from .grid_dialog import GridDialog
+from .pci_dialog import PciDialog
 
 
 class ExcelShapeLayer(object):
@@ -32,6 +38,8 @@ class ExcelShapeLayer(object):
         self.overlap_dlg = None
         self.neighbor_dlg = None
         self.site_runner = None
+        self.grid_dlg = None
+        self.pci_dlg = None
 
     @staticmethod
     def _icon_path(name='icon.svg'):
@@ -63,13 +71,18 @@ class ExcelShapeLayer(object):
         action_contain = self._new_action('icon_contain.svg', '图层包含查询', self.run_contain_query)
         action_buffer = self._new_action('icon_buffer.svg', '缓冲膨胀缩小', self.run_buffer_query)
         action_overlap = self._new_action('icon_overlap.svg', '同站同覆盖分析', self.run_overlap_query)
+        action_grid = self._new_action('icon_grid.svg', '制作栅格图层', self.run_grid)
+        action_grid.setToolTip('按区域图层或框选地图范围生成栅格，边界按区域裁剪，可导出并查询栅格包含的点')
         action_nbr_show = self._new_action('icon_neighbor_show.svg', '邻区显示', lambda: self.run_neighbor(1))
         action_nbr_plan = self._new_action('icon_neighbor_plan.svg', '邻区规划', lambda: self.run_neighbor(2))
         action_site = self._new_action('icon_site.svg', '站点规划', self.run_site_plan)
         action_site.setCheckable(True)
         action_site.setToolTip('点击地图位置，填写站点与扇区参数，自动生成规划图形')
+        action_pci = self._new_action('icon_pci.svg', 'PCI规划', self.run_pci)
+        action_pci.setToolTip('同频模3/模30 冲突检查、复用清单与参考 PCI 建议')
         for a in (action_make, action_export, action_search, action_contain, action_buffer,
-                  action_overlap, action_nbr_show, action_nbr_plan, action_site):
+                  action_overlap, action_grid, action_nbr_show, action_nbr_plan, action_site,
+                  action_pci):
             self.toolbar.addAction(a)
 
         if self.site_runner is None:
@@ -85,10 +98,13 @@ class ExcelShapeLayer(object):
         self.menu.addAction(action_contain)
         self.menu.addAction(action_buffer)
         self.menu.addAction(action_overlap)
+        self.menu.addAction(action_grid)
         self.menu.addSeparator()
         self.menu.addAction(action_nbr_show)
         self.menu.addAction(action_nbr_plan)
         self.menu.addAction(action_site)
+        self.menu.addSeparator()
+        self.menu.addAction(action_pci)
         self.iface.mainWindow().menuBar().addMenu(self.menu)
 
         # 搜索面板：左侧常驻的窄版面板；Ctrl+F / 工具栏 / 菜单打开的是功能完整的搜索窗口
@@ -148,6 +164,22 @@ class ExcelShapeLayer(object):
                 QgsMessageLog.logMessage('关闭邻区窗口失败: %s' % e,
                                          'Shape_Layer_Tools', Qgis.MessageLevel.Warning)
             self.neighbor_dlg = None
+        if self.grid_dlg is not None:
+            try:
+                self.grid_dlg.close()
+                self.grid_dlg.deleteLater()
+            except Exception as e:
+                QgsMessageLog.logMessage('关闭栅格窗口失败: %s' % e,
+                                         'Shape_Layer_Tools', Qgis.MessageLevel.Warning)
+            self.grid_dlg = None
+        if self.pci_dlg is not None:
+            try:
+                self.pci_dlg.close()
+                self.pci_dlg.deleteLater()
+            except Exception as e:
+                QgsMessageLog.logMessage('关闭 PCI 窗口失败: %s' % e,
+                                         'Shape_Layer_Tools', Qgis.MessageLevel.Warning)
+            self.pci_dlg = None
         if self.toolbar is not None:
             self.iface.mainWindow().removeToolBar(self.toolbar)
             self.toolbar.deleteLater()
@@ -193,6 +225,28 @@ class ExcelShapeLayer(object):
             self.site_runner.start()
         else:
             self.site_runner.stop()
+
+    def run_grid(self):
+        """制作栅格图层：按区域图层或框选地图范围生成栅格，查询栅格包含的点。"""
+        if self.site_runner is not None and self.site_runner.is_active():
+            self.site_runner.stop()
+        if self.grid_dlg is None:
+            self.grid_dlg = GridDialog(self.iface, self.iface.mainWindow())
+        self.grid_dlg.refresh_layers()
+        self.grid_dlg.show()
+        self.grid_dlg.raise_()
+        self.grid_dlg.activateWindow()
+
+    def run_pci(self):
+        """PCI 规划：点扇区看模3/模30，或批量分析冲突。"""
+        if self.site_runner is not None and self.site_runner.is_active():
+            self.site_runner.stop()
+        if self.pci_dlg is None:
+            self.pci_dlg = PciDialog(self.iface, self.iface.mainWindow())
+        self.pci_dlg.refresh_layers()
+        self.pci_dlg.show()
+        self.pci_dlg.raise_()
+        self.pci_dlg.activateWindow()
 
     def run_contain_query(self):
         if self.contain_dlg is None:

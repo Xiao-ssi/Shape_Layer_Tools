@@ -55,6 +55,38 @@ def enum_member(owner, enum_name, member_name):
     return getattr(owner, member_name, None)
 
 
+# QVariant 旧类型名 → QMetaType.Type 成员名（QGIS 3.34 起必须用后者构造 QgsField）
+_META_TYPE_NAMES = {
+    'String': 'QString',
+    'Int': 'Int',
+    'UInt': 'UInt',
+    'LongLong': 'LongLong',
+    'Double': 'Double',
+    'Bool': 'Bool',
+    'Date': 'QDate',
+    'DateTime': 'QDateTime',
+    'Time': 'QTime',
+}
+
+
+def meta_type(variant):
+    """把旧的 QVariant 类型换成 QMetaType.Type 成员，用于构造 QgsField。
+
+    QGIS 3.34 起 ``QgsField(name, QVariant.String)`` 会抛 DeprecationWarning，
+    新版要求传 ``QMetaType.Type.QString``；旧版（3.16 等）没有 QMetaType，
+    原样返回，调用方不会因此崩。拿不准时也原样返回，绝不抛异常。
+    """
+    label = str(getattr(variant, 'name', '') or '')
+    member = _META_TYPE_NAMES.get(label)
+    if not member:
+        return variant
+    try:
+        from qgis.core import QMetaType
+        return getattr(QMetaType.Type, member)
+    except (ImportError, AttributeError):
+        return variant
+
+
 # 直观易辨认的基础色板（红/黄/绿/蓝/橙/紫/青/品红等）
 _BASE_COLORS = [
     '#e6194b', '#ffe119', '#3cb44b', '#4363d8',   # 红  黄  绿  蓝

@@ -47,6 +47,7 @@ from qgis.PyQt.QtWidgets import (
 
 from .sources import open_source
 from .neighbor_store import NeighborStore, IndexCancelled, normalize_cgi
+from .utils import meta_type
 from .neighbor_tool import (
     COLOR_IN, COLOR_MAIN, COLOR_OUT,
     FeaturePickerDialog, _Bands,
@@ -1074,7 +1075,7 @@ class NeighborDialog(QDialog):
         provider = layer.dataProvider()
         fields = QgsFields()
         for name in header:
-            fields.append(QgsField(name, QVariant.String))
+            fields.append(QgsField(name, meta_type(QVariant.String)))
         provider.addAttributes(fields)
         layer.updateFields()
         feats = []
